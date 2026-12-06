@@ -5,7 +5,7 @@
 # arm64 images do not need QEMU for the Go compile.
 
 # Stage 1: build frontend (output does not depend on the target architecture)
-FROM --platform=$BUILDPLATFORM node:24-alpine AS frontend-builder
+FROM --platform=$BUILDPLATFORM node:26-alpine AS frontend-builder
 WORKDIR /app/frontend
 COPY frontend/package*.json ./
 RUN npm ci
@@ -27,7 +27,7 @@ COPY --from=frontend-builder /app/frontend/dist ./frontend/dist
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags="-s -w" -o habit-go .
 
 # Stage 3: pre-create /app/data with correct owner for non-root scratch
-FROM --platform=$BUILDPLATFORM alpine:3.24 AS perms
+FROM --platform=$BUILDPLATFORM alpine:3.25 AS perms
 RUN mkdir -p /app/data && chown -R 65532:65532 /app
 
 # Stage 4: minimal runtime from scratch
