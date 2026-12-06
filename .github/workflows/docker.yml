@@ -92,7 +92,9 @@ jobs:
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
             type=semver,pattern={{major}}
-            type=sha,prefix={{branch}}-
+            # {{branch}} est vide sur les PR et les tags git : sans ce garde-fou le tag
+            # devient ":-<sha>" (invalid reference format)
+            type=sha,prefix={{branch}}-,enable=${{ github.event_name == 'push' && github.ref_type == 'branch' }}
           labels: |
             org.opencontainers.image.title=Habit Tracker
             org.opencontainers.image.description=Go + SQLite + React habit tracker
