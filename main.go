@@ -30,11 +30,16 @@ func main() {
 	healthFlag := flag.Bool("healthcheck", false, "Check the running server's /api/health and exit 0 or 1")
 	flag.Parse()
 
+	// same resolution for the server and the healthcheck: flag > env PORT > 8080
+	port := *portFlag
+	if port == "" {
+		port = os.Getenv("PORT")
+	}
+	if port == "" {
+		port = "8080"
+	}
+
 	if *healthFlag {
-		port := os.Getenv("PORT")
-		if port == "" {
-			port = "8080"
-		}
 		if err := checkHealth("http://127.0.0.1:" + port + "/api/health"); err != nil {
 			log.Printf("healthcheck failed: %v", err)
 			os.Exit(1)
@@ -60,13 +65,6 @@ func main() {
 	}
 	if dbPath == "" {
 		dbPath = "data/habits.db"
-	}
-	port := *portFlag
-	if port == "" {
-		port = os.Getenv("PORT")
-	}
-	if port == "" {
-		port = "8080"
 	}
 	trustProxy := os.Getenv("TRUST_PROXY") == "true"
 	corsAllowed := map[string]bool{}
@@ -109,7 +107,7 @@ func main() {
 	mux.HandleFunc("GET /api/auth/status", auth.status)
 
 	// API routes
-	mux.HandleFunc("GET /api/health", habitHandler.Health)
+	mux.HandleFunc("GET /api/health", healthHandler(database))
 	mux.HandleFunc("GET /api/habits", habitHandler.List)
 	mux.HandleFunc("POST /api/habits", habitHandler.Create)
 	mux.HandleFunc("GET /api/habits/{id}", habitHandler.Get)
@@ -154,7 +152,14 @@ func main() {
 				path = "/index.html"
 			} else {
 				fp := strings.TrimPrefix(path, "/")
-				if _, err := fs.Stat(distFS, fp); err == nil {
+				if st, err := fs.Stat(distFS, fp); err == nil {
+					if st.IsDir() { // no directory listings
+						http.NotFound(w, r)
+						return
+					}
+					if strings.HasPrefix(path, "/assets/") { // Vite hashes these names
+						w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+					}
 					fileServer.ServeHTTP(w, r)
 					return
 				}
@@ -179,15 +184,17 @@ func main() {
 	})
 
 	// Wrap with logging -> CORS -> body limit -> auth
-	handler := loggingMiddleware(corsMiddleware(corsAllowed, maxBytesMiddleware(auth.middleware(mux))))
+	handler := loggingMiddleware(securityHeaders(auth, corsMiddleware(corsAllowed, maxBytesMiddleware(auth.middleware(mux)))))
 
 	log.Printf("Starting server on :%s with DB %s", port, dbPath)
 	srv := &http.Server{
-		Addr:         ":" + port,
-		Handler:      handler,
-		ReadTimeout:  10 * time.Second,
-		WriteTimeout: 15 * time.Second,
-		IdleTimeout:  60 * time.Second,
+		Addr:    ":" + port,
+		Handler: handler,
+		// 1.5: ReadTimeout covers the whole body; imports extend their own deadlines.
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       60 * time.Second,
 	}
 	// C15: on SIGINT/SIGTERM finish in-flight requests, then return so the DB is closed by defer.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -224,9 +231,55 @@ func maxBytesMiddleware(next http.Handler) http.Handler {
 	})
 }
 
+// statusRecorder captures the response status for the access log.
+type statusRecorder struct {
+	http.ResponseWriter
+	status int
+}
+
+func (s *statusRecorder) WriteHeader(code int) {
+	if s.status == 0 {
+		s.status = code
+	}
+	s.ResponseWriter.WriteHeader(code)
+}
+
+func (s *statusRecorder) Write(b []byte) (int, error) {
+	if s.status == 0 {
+		s.status = http.StatusOK
+	}
+	return s.ResponseWriter.Write(b)
+}
+
+// Unwrap lets http.ResponseController reach the connection (import deadlines).
+func (s *statusRecorder) Unwrap() http.ResponseWriter { return s.ResponseWriter }
+
+// loggingMiddleware logs method, path, status and duration; static assets are skipped.
 func loggingMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		log.Printf("%s %s", r.Method, r.URL.Path)
+		if strings.HasPrefix(r.URL.Path, "/assets/") {
+			next.ServeHTTP(w, r)
+			return
+		}
+		start := time.Now()
+		rec := &statusRecorder{ResponseWriter: w}
+		next.ServeHTTP(rec, r)
+		if rec.status == 0 {
+			rec.status = http.StatusOK
+		}
+		log.Printf("%s %s %d %s", r.Method, r.URL.Path, rec.status, time.Since(start).Round(time.Millisecond))
+	})
+}
+
+// securityHeaders sets CSP, Referrer-Policy and, over HTTPS, HSTS.
+func securityHeaders(a *authConfig, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'")
+		h.Set("Referrer-Policy", "no-referrer")
+		if a.isSecure(r) {
+			h.Set("Strict-Transport-Security", "max-age=31536000")
+		}
 		next.ServeHTTP(w, r)
 	})
 }

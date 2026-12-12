@@ -2,6 +2,7 @@ package entry
 
 import (
 	"encoding/json"
+	"math"
 	"net/http"
 	"strings"
 	"time"
@@ -27,13 +28,27 @@ func (h *Handler) Upsert(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid date format YYYY-MM-DD", 400)
 		return
 	}
-	if req.Value < 0 {
+	if req.Value < 0 || math.IsNaN(req.Value) || math.IsInf(req.Value, 0) {
 		http.Error(w, "value must be >= 0", 400)
+		return
+	}
+	// 1.9: look the habit up first: a missing one is a 404, and a yes/no habit only takes 0 or 1.
+	typ, err := h.repo.HabitType(habitID)
+	if err != nil {
+		http.Error(w, "internal error", 500)
+		return
+	}
+	if typ == "" {
+		http.Error(w, "habit not found", 404)
+		return
+	}
+	if typ == "boolean" && req.Value != 0 && req.Value != 1 {
+		http.Error(w, "value must be 0 or 1 for a yes/no habit", 400)
 		return
 	}
 	e, err := h.repo.Upsert(habitID, date, req.Value)
 	if err != nil {
-		// map FK error to 404
+		// the habit was deleted in between
 		if isForeignKeyError(err) {
 			http.Error(w, "habit not found", 404)
 			return
@@ -152,7 +167,7 @@ func isForeignKeyError(err error) bool {
 		return false
 	}
 	s := strings.ToLower(err.Error())
-	return strings.Contains(s, "foreign key") || strings.Contains(s, "constraint")
+	return strings.Contains(s, "foreign key constraint failed")
 }
 
 func jsonResponse(w http.ResponseWriter, v interface{}) {

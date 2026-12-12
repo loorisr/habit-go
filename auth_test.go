@@ -2,10 +2,12 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -198,5 +200,44 @@ func TestClientIPUsesRightmostForwardedFor(t *testing.T) {
 		if got := a.clientIP(req); got != c.want {
 			t.Errorf("trust=%v xff=%q: got %q, want %q", c.trust, c.xff, got, c.want)
 		}
+	}
+}
+
+// 1.3: concurrent wrong passwords cannot get past the limit.
+func TestLoginRateLimitConcurrent(t *testing.T) {
+	a, _ := newAuth(t, false)
+	const n = 50
+	codes := make(chan int, n)
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			codes <- login(a, "wrong", false).Code
+		}()
+	}
+	wg.Wait()
+	close(codes)
+	tried := 0
+	for c := range codes {
+		if c == http.StatusUnauthorized {
+			tried++
+		}
+	}
+	if tried != loginMaxFails {
+		t.Errorf("passwords tried = %d, want %d", tried, loginMaxFails)
+	}
+}
+
+// 1.3: the global budget caps attempts from many IPs.
+func TestLoginGlobalLimit(t *testing.T) {
+	l := newLoginLimiter()
+	for i := 0; i < loginGlobalMax; i++ {
+		if !l.reserve(fmt.Sprintf("10.0.%d.%d", i/250, i%250)) {
+			t.Fatalf("attempt %d refused", i)
+		}
+	}
+	if l.reserve("192.0.2.1") {
+		t.Error("global limit not applied")
 	}
 }

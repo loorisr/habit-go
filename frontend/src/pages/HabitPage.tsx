@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useParams, Link, useNavigate } from 'react-router-dom'
 import { api, ApiError, Habit, Entry } from '../api'
 import Calendar from '../components/Calendar'
@@ -6,7 +6,7 @@ import { useI18n } from '../i18n'
 import { formatNum } from '../lib/habitIntensity'
 
 export default function HabitPage() {
-  const { t } = useI18n()
+  const { t, lang } = useI18n()
   const { id } = useParams<{ id: string }>()
   const nav = useNavigate()
   const [habit, setHabit] = useState<Habit | null>(null)
@@ -37,13 +37,32 @@ export default function HabitPage() {
     return () => { cancelled = true }
   }, [id])
 
-  // Escape closes the edit dialog (C9)
+  // Edit dialog: focus its field on open, keep Tab inside it, Escape closes it (C9),
+  // and give focus back to the day that opened it.
+  const dialogRef = useRef<HTMLDivElement>(null)
+  const isEditing = editing !== null
   useEffect(() => {
-    if (!editing) return
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setEditing(null) }
+    if (!isEditing) return
+    const opener = document.activeElement as HTMLElement | null
+    const focusables = () => Array.from(dialogRef.current?.querySelectorAll<HTMLElement>('button, input, [tabindex]:not([tabindex="-1"])') ?? [])
+      .filter(el => !(el as HTMLButtonElement).disabled)
+    const first = dialogRef.current?.querySelector<HTMLElement>('input') ?? focusables()[0]
+    first?.focus()
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') { setEditing(null); return }
+      if (e.key !== 'Tab') return
+      const els = focusables()
+      if (els.length === 0) return
+      const i = els.indexOf(document.activeElement as HTMLElement)
+      if (e.shiftKey && i <= 0) { e.preventDefault(); els[els.length - 1].focus() }
+      else if (!e.shiftKey && i === els.length - 1) { e.preventDefault(); els[0].focus() }
+    }
     window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [editing])
+    return () => {
+      window.removeEventListener('keydown', onKey)
+      if (opener && document.contains(opener)) opener.focus()
+    }
+  }, [isEditing])
 
   const reload = async () => {
     if (!id) return
@@ -133,7 +152,7 @@ export default function HabitPage() {
               return (
                 <div className="mt-2 space-y-1">
                   <div className={`text-sm px-2 py-1 rounded inline-block ${habit.progress.success ? 'bg-green-100 text-green-700' : 'bg-red-100 text-red-700'}`}>
-                    {t('progress')}: {formatNum(habit.progress.current)}{unit} {habit.is_negative ? '≤' : '/'} {formatNum(habit.progress.target)}{unit} • {displayPct} {habit.progress.success ? '✓' : '✗'} ({t(habit.progress.period) || habit.progress.period})
+                    {t('progress')}: {formatNum(habit.progress.current, lang)}{unit} {habit.is_negative ? '≤' : '/'} {formatNum(habit.progress.target, lang)}{unit} • {displayPct} {habit.progress.success ? '✓' : '✗'} ({t(habit.progress.period) || habit.progress.period})
                   </div>
                   <div className="w-full max-w-xs bg-gray-200 rounded-full h-2">
                     <div className={`h-2 rounded-full ${habit.progress.success ? 'bg-green-500' : 'bg-red-500'}`} style={{ width: `${Math.min(100, Math.max(0, habit.progress.percentage))}%` }} />
@@ -155,7 +174,7 @@ export default function HabitPage() {
 
       {editing && (
         <div className="fixed inset-0 bg-black/30 flex items-center justify-center p-4 z-20">
-          <div role="dialog" aria-modal="true" aria-labelledby="edit-entry-title" className="bg-white rounded shadow p-4 w-full max-w-sm">
+          <div ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby="edit-entry-title" className="bg-white rounded shadow p-4 w-full max-w-sm">
             <h3 id="edit-entry-title" className="font-semibold mb-2">{t('editDate')} {editing.date}</h3>
             {habit.type === 'boolean' ? (
               <div className="space-y-3">

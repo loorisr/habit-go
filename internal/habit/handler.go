@@ -183,10 +183,6 @@ func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (h *Handler) Health(w http.ResponseWriter, r *http.Request) {
-	jsonResponse(w, map[string]string{"status": "ok"})
-}
-
 // writeRepoError maps domain errors to HTTP status codes (C11: no more string matching).
 func writeRepoError(w http.ResponseWriter, err error) {
 	var ve *ValidationError

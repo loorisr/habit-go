@@ -13,7 +13,7 @@ COPY frontend ./
 RUN npm run build
 
 # Stage 2: build Go binary (embeds frontend/dist)
-FROM --platform=$BUILDPLATFORM golang:1-alpine AS go-builder
+FROM --platform=$BUILDPLATFORM golang:1.27-alpine AS go-builder
 ARG TARGETOS
 ARG TARGETARCH
 ENV GOTOOLCHAIN=auto
@@ -26,13 +26,15 @@ COPY --from=frontend-builder /app/frontend/dist ./frontend/dist
 # pure Go build (modernc sqlite, no CGO) - static, works on scratch
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags="-s -w" -o habit-go .
 
-# Stage 3: pre-create /app/data with correct owner for non-root scratch
+# Stage 3: pre-create /app/data with correct owner for non-root scratch, and a
+# world-writable /tmp (multipart spill files; compose mounts a tmpfs over it)
 FROM --platform=$BUILDPLATFORM alpine:3.25 AS perms
-RUN mkdir -p /app/data && chown -R 65532:65532 /app
+RUN mkdir -p /app/data /tmp && chown -R 65532:65532 /app && chmod 1777 /tmp
 
 # Stage 4: minimal runtime from scratch
 FROM scratch
 COPY --from=perms /app /app
+COPY --from=perms /tmp /tmp
 WORKDIR /app
 COPY --from=go-builder --chown=65532:65532 /app/habit-go ./
 # scratch has no shell or wget: the binary checks itself (D5)

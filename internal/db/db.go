@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
+	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -23,11 +25,14 @@ func Open(dbPath string) (*sql.DB, error) {
 	// C14: pragmas go in the DSN so every pooled connection gets them. Executed once on
 	// a single connection, foreign_keys (and so ON DELETE CASCADE) silently stopped
 	// applying as soon as database/sql opened a new connection.
-	dsn := "file:" + dbPath + "?" + strings.Join([]string{
+	// The path is escaped so that "?" or "#" in it is not read as the query (3.).
+	// temp_store(MEMORY): the scratch image has no writable /tmp for large sorts (1.6).
+	dsn := "file:" + (&url.URL{Path: dbPath}).EscapedPath() + "?" + strings.Join([]string{
 		"_pragma=journal_mode(WAL)",
 		"_pragma=foreign_keys(1)",
 		"_pragma=busy_timeout(5000)",
 		"_pragma=synchronous(NORMAL)",
+		"_pragma=temp_store(MEMORY)",
 	}, "&")
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
@@ -95,37 +100,47 @@ func Migrate(db *sql.DB) error {
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-	// migration: add unit column for existing DBs (idempotent)
-	if _, err := db.Exec(`ALTER TABLE habits ADD COLUMN unit TEXT NOT NULL DEFAULT ''`); err != nil {
-		if !isDuplicateColumnError(err) {
-			return err
-		}
-	}
-	return migrateNegativeZeroGoal(db)
+	return runMigrations(db)
 }
 
-// migrateNegativeZeroGoal (A7): a daily "don't do X" boolean habit with goal >= 1 always
-// succeeds, even after a slip. Its goal becomes 0 so a slip is a failure. Runs once (user_version).
-func migrateNegativeZeroGoal(db *sql.DB) error {
+// migrations run in order, once each; PRAGMA user_version records how many have run.
+// Append new ones at the end, never reorder or edit a released one.
+var migrations = []func(tx *sql.Tx) error{
+	// 1: the unit column for databases created before it existed, and A7: a daily
+	// "don't do X" boolean habit with goal >= 1 always succeeds, even after a slip;
+	// its goal becomes 0 so a slip is a failure.
+	func(tx *sql.Tx) error {
+		if _, err := tx.Exec(`ALTER TABLE habits ADD COLUMN unit TEXT NOT NULL DEFAULT ''`); err != nil && !isDuplicateColumnError(err) {
+			return err
+		}
+		_, err := tx.Exec(`UPDATE habits SET goal_value=0 WHERE is_negative=1 AND type='boolean' AND goal_period='daily'`)
+		return err
+	},
+}
+
+func runMigrations(db *sql.DB) error {
 	var version int
 	if err := db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil {
 		return err
 	}
-	if version >= 1 {
-		return nil
+	for i := version; i < len(migrations); i++ {
+		tx, err := db.Begin()
+		if err != nil {
+			return err
+		}
+		if err := migrations[i](tx); err != nil {
+			_ = tx.Rollback()
+			return fmt.Errorf("migration %d: %w", i+1, err)
+		}
+		if _, err := tx.Exec(fmt.Sprintf(`PRAGMA user_version=%d`, i+1)); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
 	}
-	tx, err := db.Begin()
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.Exec(`UPDATE habits SET goal_value=0 WHERE is_negative=1 AND type='boolean' AND goal_period='daily'`); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(`PRAGMA user_version=1`); err != nil {
-		return err
-	}
-	return tx.Commit()
+	return nil
 }
 
 // AppSecret returns the persistent key used to derive session tokens (B2).

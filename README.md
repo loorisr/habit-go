@@ -12,7 +12,7 @@ Mono-utilisateur, Go + SQLite (sans CGo) + React + PWA. Suivi d'habitudes avec t
 
 ## Prérequis
 - Go 1.27+ (module `habit-go`, `GOTOOLCHAIN=auto`)
-- Node 24+ / npm 10+ (Vite 8, Tailwind 4, TypeScript 7)
+- Node 26+ / npm 10+ (Vite 8, Tailwind 4, TypeScript 7)
 
 ## Lancement rapide
 
@@ -35,7 +35,7 @@ PORT=8080 DB_PATH=data/habits.db ./habit-go
 Variables d'environnement:
 - `PORT` (défaut `8080`)
 - `DB_PATH` (défaut `data/habits.db`)
-- `PASSWORD` / `APP_PASSWORD` / `HABIT_PASSWORD` (si défini, protège `/api/*`). Session = cookie HttpOnly `auth_token`, token dérivé en HMAC d'un secret stocké en base. Les scripts envoient `Authorization: Bearer <token>` (token renvoyé par `POST /api/login`). Changer le secret déconnecte toutes les sessions. Login limité à 5 échecs par IP, puis blocage 15 min.
+- `PASSWORD` / `APP_PASSWORD` / `HABIT_PASSWORD` (si défini, protège `/api/*`). Session = cookie HttpOnly `auth_token`, token dérivé en HMAC d'un secret stocké en base. Les scripts envoient `Authorization: Bearer <token>` (token renvoyé par `POST /api/login`). Changer le secret déconnecte toutes les sessions. Login limité à 5 tentatives par IP (comptées avant la vérification, donc aussi sous requêtes simultanées) et 100 toutes IP confondues, par fenêtre de 15 min.
 - `TRUST_PROXY` (`true` seulement derrière un reverse proxy qui fixe `X-Forwarded-For` / `X-Forwarded-Proto` ; active aussi le cookie `Secure`)
 - `CORS_ORIGINS` (origines autorisées en cross-origin, séparées par des virgules ; vide = même origine seulement)
 
@@ -46,7 +46,7 @@ Base `/api`:
 
 | Méthode | Path | Description |
 |---------|------|-------------|
-| GET | /api/health | liveness |
+| GET | /api/health | santé (ping SQLite, 503 si la base ne répond pas en 2 s) |
 | GET | /api/habits?include_archived=&with_entries=3&today=YYYY-MM-DD | liste + `recent_entries` optimisé + `progress` rolling |
 | POST | /api/habits | création |
 | GET | /api/habits/:id?today=YYYY-MM-DD | détail + `progress` rolling |
@@ -66,15 +66,15 @@ Base `/api`:
 
 Dates `YYYY-MM-DD` en locale navigateur (`localDateStr` DST-safe `12h`), stockées TEXT opaque. **`?today`** envoyé par le frontend (`localDateStr(new Date())`) évite divergence TZ serveur vs navigateur pour `with_entries` et `progress`. Frontend fallback `time.Now()` si param absent.
 
-`goal_period` glissante: `daily`=1j, `weekly`=7j, `monthly`=30j. Cumul: `count(yes)` pour `boolean`, `sum` pour `numerical`. `is_negative`: succès si `value <= goal`. `is_negative+boolean` spécialisé: `0`=vert `bg-green-200`, `>=1`=rouge `bg-red-500` (au lieu de `value<=goal` toujours vert). `percentage = current/goal*100`, barre plafonnée à 100%. `goal_value = 0` n'est accepté que pour les habitudes négatives (zéro écart).
+`goal_period` glissante: `daily`=1j, `weekly`=7j, `monthly`=30j. Cumul: `count(yes)` pour `boolean`, `sum` pour `numerical`. `is_negative`: succès si `value <= goal`. Couleur d'une case : la valeur du jour est comparée à l'objectif journalier `goal_value / jours de la période` (1, 7 ou 30). Négatif numérique : vert tant que `value <=` objectif journalier, orange au-delà, rouge au-delà de 1,5× (ou dès le premier écart si l'objectif est 0). Négatif booléen : un écart est rouge (orange si la période en tolère). Un booléen a au plus 1 par jour : le serveur refuse un objectif supérieur au nombre de jours de la période, et impose 1 (positif) ou 0 (négatif) en quotidien ; une entrée booléenne vaut 0 ou 1. `percentage = current/goal*100`, barre plafonnée à 100%. `goal_value = 0` n'est accepté que pour les habitudes négatives (zéro écart).
 
 ## Frontend
 
 ### Routes
-- `/` MainPage: groupes alpha, habits alpha, colonnes Aujourd'hui/Hier/J-2, **cases remplies** via `getHabitIntensity()` (même `bg-green-500/300/200/100` gradué que Calendar, rouge si `is_negative` dépassé), `ring-2 ring-green-400` sur `today`, clic toggle/+1, appui long 500ms / clic droit / clavier `Enter/Space` + `+/-` / `ArrowUp/Down` (-1), `role=grid` + `aria-pressed` + `focus-visible:ring`, **progression globale en 3 cartes** `Quotidienne (Daily)` / `Hebdomadaire (Weekly)` / `Mensuelle (Monthly)` (`successRate` + `avg %` + `cumul current/target`), état vide `opacity-60` + CTA `Créer`
-- `/habits/new` & `/habits/:id/edit` HabitFormPage: datalist groupes, validation `name`/`goal_value>0`, `t('dailyLong')` etc.
-- `/habits/:id` HabitPage: header + progression rolling (`100% (+X%)` + barre), Calendar heatmap (7 colonnes Lun→Dim, `border` + `hover`), modal édition, fetch unique wide `60j back / 30j fwd` avec `cancelled` guard (fix double fetch)
-- `/admin` AdminPage: **sélecteur langue** `FR/EN` (`localStorage app_lang` + `document.documentElement.lang`), Export `habits.csv`/`entries.csv` (`downloadCsv` blob), Import multipart 10MiB, `errors: string[]` (plus de `join` côté `api.ts`), previews `details`
+- `/` MainPage: groupes alpha, habits alpha, colonnes Aujourd'hui/Hier/J-2, **cases remplies** via `getHabitIntensity()` (même `bg-green-500/300/200/100` gradué que Calendar, rouge si `is_negative` dépassé), `ring-2 ring-green-400` sur `today`, clic toggle/+1, appui long 500ms / clic droit / clavier `Enter/Space` (clic natif) + `+/-` / `ArrowUp/Down` (-1), une `<table>` par groupe avec `aria-label`, `aria-pressed` + `focus-visible:ring`, `aria-expanded` sur le repli de groupe, libellés Aujourd'hui/Hier/J-2 déduits de la position de colonne, **progression globale en 3 cartes** `Quotidienne (Daily)` / `Hebdomadaire (Weekly)` / `Mensuelle (Monthly)` (`successRate` + `avg %` + `cumul current/target`), état vide `opacity-60` + CTA `Créer`
+- `/habits/new` & `/habits/:id/edit` HabitFormPage: datalist groupes, validation `name`/`goal_value>0`, objectif verrouillé pour un booléen quotidien, `maxLength`, bouton désactivé pendant l'envoi (pas de doublon au double clic), erreurs serveur traduites, retour sur `/habits/:id` après modification
+- `/habits/:id` HabitPage: header + progression rolling (`100% (+X%)` + barre), Calendar heatmap (7 colonnes Lun→Dim, `border` + `hover`), modal édition (focus sur le champ, Tab piégé, focus rendu au jour), dates futures désactivées, chargement de **toutes** les entrées (A6) avec `cancelled` guard
+- `/admin` AdminPage: **sélecteur langue** `FR/EN` (`localStorage app_lang` + `document.documentElement.lang`), Export `habits.csv`/`entries.csv` (`downloadCsv` blob), Import multipart 10MiB (délai de 2 min par import), `errors: string[]` affichées en liste repliable, lien vers `docs/IMPORT_FORMAT.md` sur GitHub, previews `details`
 - `LoginPage` + `OfflineBanner` traduits
 
 ### i18n
@@ -90,11 +90,11 @@ Dates `YYYY-MM-DD` en locale navigateur (`localDateStr` DST-safe `12h`), stocké
 `vite-plugin-pwa` `autoUpdate`, manifest `Habit Tracker` `short_name Habits`, `theme_color #22c55e`, icons `pwa-192/512` + `logo.svg` `any`, `includeAssets` `logo.svg`/`favicon-32.png`/`apple-touch-icon.png`, `NetworkFirst` `/api/*` 10s, `CacheFirst` assets 30j, banner offline `t('offline')`. `index.html` `theme-color`, `description`, `icon` `logo.svg` + `favicon-32.png` + `apple-touch-icon`.
 
 ### Perf
-`HabitTable` `useMemo` groupes, `MainPage` `useEffect` `cancelled` guard (évite race `optimisticUpdate` + `refreshSilent`), `HabitPage` single `useEffect` wide range au lieu de double fetch month+wide.
+`HabitTable` `useMemo` groupes, `MainPage` `useEffect` `cancelled` guard (évite race `optimisticUpdate` + `refreshSilent`), `HabitPage` un seul `useEffect` qui charge toutes les entrées.
 
 ## CSV
-- `habits.csv`: `id,name,group_name,type,goal_value,goal_period,is_negative,unit,archived_at,created_at` — upsert par `id` sinon `name` (unit optionnel, ex: `km`, `L`, `pages`)
-- `entries.csv`: `habit_id,habit_name,date,value` — résout `habit_id` ou lookup `habit_name`, upsert `UNIQUE(habit_id,date)`
+- `habits.csv`: `id,name,group_name,type,goal_value,goal_period,is_negative,unit,archived_at,created_at` — upsert par `id` sinon `name`, refusé si le nom est ambigu (unit optionnel, ex: `km`, `L`, `pages`)
+- `entries.csv`: `habit_id,habit_name,date,value` — résout `habit_id` ou lookup `habit_name` (erreur sur la ligne si plusieurs habitudes portent ce nom), upsert `UNIQUE(habit_id,date)`
 
 ## Scripts Make
 ```
@@ -136,4 +136,6 @@ PASSWORD=test PORT=8080 docker compose up --build -d
 docker compose logs -f
 docker compose down
 ```
-Compose utilise le volume nommé `habit-data`, expose `8080`, lit `PASSWORD`/`PORT`/`DB_PATH`/`TRUST_PROXY`/`CORS_ORIGINS` depuis l'env. Healthcheck : `/app/habit-go -healthcheck` (interroge `/api/health` ; l'image est `scratch`, sans shell ni wget). Frontend builder `node:24-alpine` (`npm ci` → `npm run build`), Go builder `golang:1-alpine` avec compilation croisée (`GOOS`/`GOARCH` du `TARGETPLATFORM`, `CGO_ENABLED=0`), donc pas de QEMU pour compiler en arm64. La CI ne pousse l'image qu'après les tests (`go vet`, `go test`, `npm test`, `typecheck`).
+Compose utilise le volume nommé `habit-data`, expose `8080`, lit `PASSWORD`/`PORT`/`DB_PATH`/`TRUST_PROXY`/`CORS_ORIGINS` depuis l'env. Healthcheck : `/app/habit-go -healthcheck` (interroge `/api/health` ; l'image est `scratch`, sans shell ni wget). `read_only: true` avec un `tmpfs` sur `/tmp` (tris SQLite et upload multipart ; SQLite garde aussi ses fichiers temporaires en mémoire, `temp_store=MEMORY`). Frontend builder `node:26-alpine` (`npm ci` → `npm run build`), Go builder `golang:1.27-alpine` avec compilation croisée (`GOOS`/`GOARCH` du `TARGETPLATFORM`, `CGO_ENABLED=0`), donc pas de QEMU (ni en local ni en CI). La CI ne pousse l'image qu'après les tests (`go vet`, `go test -race`, `npm test`, `typecheck`) ; seul le job de push a `packages: write`.
+
+En-têtes : `Content-Security-Policy` (`default-src 'self'`), `Referrer-Policy: no-referrer`, `Strict-Transport-Security` en HTTPS, `X-Content-Type-Options`, `X-Frame-Options`. `/assets/*` (noms hachés par Vite) en `Cache-Control: immutable` 1 an ; pas de listing de répertoire. Journal : méthode, chemin, statut, durée (assets ignorés).

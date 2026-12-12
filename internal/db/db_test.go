@@ -98,3 +98,26 @@ func TestMigrateNegativeZeroGoal(t *testing.T) {
 		t.Errorf("migration re-ran: cig goal = %v, want 1", goal("cig"))
 	}
 }
+
+// A path with "?", "#" or "%" opens the file it names, with the pragmas applied.
+func TestOpenOddPath(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "a b?c#d%e.db")
+	database, err := Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	var file string
+	if err := database.QueryRow(`SELECT file FROM pragma_database_list WHERE name='main'`).Scan(&file); err != nil {
+		t.Fatal(err)
+	}
+	if file != p {
+		t.Errorf("opened %q, want %q", file, p)
+	}
+	var fk, ts int
+	database.QueryRow(`PRAGMA foreign_keys`).Scan(&fk)
+	database.QueryRow(`PRAGMA temp_store`).Scan(&ts)
+	if fk != 1 || ts != 2 {
+		t.Errorf("foreign_keys=%d temp_store=%d, want 1 and 2", fk, ts)
+	}
+}

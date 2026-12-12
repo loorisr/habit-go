@@ -18,6 +18,8 @@ const (
 	rememberAge   = 30 * 24 * 3600
 	loginMaxFails = 5
 	loginWindow   = 15 * time.Minute
+	// loginGlobalMax caps attempts from all IPs together per window.
+	loginGlobalMax = 100
 )
 
 // tokenFor derives the session token: HMAC-SHA256 keyed by the server secret over the password (B2).
@@ -117,7 +119,7 @@ func (a *authConfig) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ip := a.clientIP(r)
-	if !a.limiter.allow(ip) {
+	if !a.limiter.reserve(ip) {
 		w.Header().Set("Retry-After", "900")
 		w.WriteHeader(http.StatusTooManyRequests)
 		json.NewEncoder(w).Encode(map[string]string{"error": "too many attempts, try again later"})
@@ -135,7 +137,6 @@ func (a *authConfig) login(w http.ResponseWriter, r *http.Request) {
 	h1 := sha256.Sum256([]byte(body.Password))
 	h2 := sha256.Sum256([]byte(a.password))
 	if subtle.ConstantTimeCompare(h1[:], h2[:]) != 1 {
-		a.limiter.fail(ip)
 		w.WriteHeader(http.StatusUnauthorized)
 		json.NewEncoder(w).Encode(map[string]string{"error": "invalid password"})
 		return
@@ -205,9 +206,10 @@ func corsMiddleware(allowed map[string]bool, next http.Handler) http.Handler {
 
 // loginLimiter locks an IP for loginWindow after loginMaxFails failed passwords (B4).
 type loginLimiter struct {
-	mu    sync.Mutex
-	fails map[string]*failRecord
-	now   func() time.Time
+	mu     sync.Mutex
+	fails  map[string]*failRecord
+	global failRecord
+	now    func() time.Time
 }
 
 type failRecord struct {
@@ -219,21 +221,10 @@ func newLoginLimiter() *loginLimiter {
 	return &loginLimiter{fails: make(map[string]*failRecord), now: time.Now}
 }
 
-func (l *loginLimiter) allow(ip string) bool {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	rec, ok := l.fails[ip]
-	if !ok {
-		return true
-	}
-	if l.now().Sub(rec.first) > loginWindow {
-		delete(l.fails, ip)
-		return true
-	}
-	return rec.count < loginMaxFails
-}
-
-func (l *loginLimiter) fail(ip string) {
+// reserve checks the limit and counts the attempt in one locked step, so concurrent
+// requests cannot all pass the check before any failure is recorded. A successful
+// login then calls reset. A global budget (all IPs together) slows a distributed attack.
+func (l *loginLimiter) reserve(ip string) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := l.now()
@@ -244,16 +235,31 @@ func (l *loginLimiter) fail(ip string) {
 			}
 		}
 	}
+	if now.Sub(l.global.first) > loginWindow {
+		l.global = failRecord{first: now}
+	}
 	rec, ok := l.fails[ip]
 	if !ok || now.Sub(rec.first) > loginWindow {
 		rec = &failRecord{first: now}
 		l.fails[ip] = rec
 	}
+	if rec.count >= loginMaxFails || l.global.count >= loginGlobalMax {
+		return false
+	}
 	rec.count++
+	l.global.count++
+	return true
 }
 
+// reset forgets the IP's attempts and gives its slot back to the global budget.
 func (l *loginLimiter) reset(ip string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if rec, ok := l.fails[ip]; ok {
+		l.global.count -= rec.count
+		if l.global.count < 0 {
+			l.global.count = 0
+		}
+	}
 	delete(l.fails, ip)
 }

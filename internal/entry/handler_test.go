@@ -151,3 +151,32 @@ func TestBulkReturnsAllHabitsInRange(t *testing.T) {
 		t.Errorf("bulk = %+v, want only 2025-03-10", list)
 	}
 }
+
+// 1.9: unknown habit is a 404; a yes/no habit only takes 0 or 1.
+func TestUpsertChecksHabit(t *testing.T) {
+	mux := newEntryMux(t)
+	if rec := call(mux, "PUT", "/api/habits/nope/entries/2025-01-01", `{"value":1}`); rec.Code != http.StatusNotFound {
+		t.Errorf("unknown habit: status %d, want 404", rec.Code)
+	}
+}
+
+func TestUpsertBooleanValue(t *testing.T) {
+	database, err := db.Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	if _, err := database.Exec(`INSERT INTO habits (id, name, type, goal_value, goal_period, updated_at)
+		VALUES ('b', 'Yoga', 'boolean', 1, 'daily', '2025-01-01T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	h := NewHandler(NewRepository(database))
+	mux := http.NewServeMux()
+	mux.HandleFunc("PUT /api/habits/{id}/entries/{date}", h.Upsert)
+	if rec := call(mux, "PUT", "/api/habits/b/entries/2025-01-01", `{"value":5}`); rec.Code != http.StatusBadRequest {
+		t.Errorf("value 5: status %d, want 400", rec.Code)
+	}
+	if rec := call(mux, "PUT", "/api/habits/b/entries/2025-01-01", `{"value":1}`); rec.Code != http.StatusOK {
+		t.Errorf("value 1: status %d, want 200", rec.Code)
+	}
+}

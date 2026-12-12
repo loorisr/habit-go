@@ -2,14 +2,18 @@ import { useState } from 'react'
 import { api } from '../api'
 import { useI18n } from '../i18n'
 
+const IMPORT_FORMAT_URL = 'https://github.com/loorisr/habit-go/blob/main/docs/IMPORT_FORMAT.md'
+
 export default function AdminPage() {
   const { t, lang, setLang } = useI18n()
   const [msg, setMsg] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [importErrors, setImportErrors] = useState<string[]>([])
 
   const handleExport = async (type: 'habits' | 'entries') => {
     setMsg(null)
     setError(null)
+    setImportErrors([])
     try {
       if (type === 'habits') await api.exportHabits()
       else await api.exportEntries()
@@ -32,14 +36,15 @@ export default function AdminPage() {
     }
     setMsg(null)
     setError(null)
+    setImportErrors([])
     try {
       const res = kind === 'habits' ? await api.importHabits(file) : await api.importEntries(file)
       const label = t(kind === 'habits' ? 'importHabitsBtn' : 'importEntriesBtn')
       const errs = (res as any)?.errors
       const hasErrors = Array.isArray(errs) ? errs.length > 0 : !!errs
       if (hasErrors) {
-        const errStr = Array.isArray(errs) ? errs.join('; ') : String(errs)
-        setMsg(`${label}: ${res.imported} ${t('imported')}. ${t('errors')}: ${errStr}`)
+        setMsg(`${label}: ${res.imported} ${t('imported')}.`)
+        setImportErrors(Array.isArray(errs) ? errs.map(String) : [String(errs)])
       } else {
         setMsg(`${label}: ${res.imported} ${t('importSuccess')}`)
       }
@@ -55,6 +60,14 @@ export default function AdminPage() {
       <h2 className="text-xl font-bold">{t('administration')}</h2>
 
       {msg && <div className="bg-green-50 text-green-700 p-3 rounded text-sm">{msg}</div>}
+      {importErrors.length > 0 && (
+        <details className="bg-orange-50 text-orange-800 p-3 rounded text-sm" open={importErrors.length <= 5}>
+          <summary className="cursor-pointer font-medium">{t('errors')} ({importErrors.length})</summary>
+          <ul className="mt-2 list-disc pl-5 space-y-0.5 max-h-64 overflow-y-auto">
+            {importErrors.map((e, i) => <li key={i}>{e}</li>)}
+          </ul>
+        </details>
+      )}
       {error && <div className="bg-red-100 text-red-700 p-3 rounded text-sm">{error}</div>}
 
       <div className="bg-white rounded shadow p-4 space-y-3">
@@ -63,12 +76,14 @@ export default function AdminPage() {
         <div className="flex gap-2">
           <button
             onClick={() => setLang('fr')}
+            aria-pressed={lang === 'fr'}
             className={`px-4 py-2 rounded text-sm border ${lang === 'fr' ? 'bg-green-600 text-white border-green-600' : 'bg-white hover:bg-gray-50'}`}
           >
             🇫🇷 {t('french')}
           </button>
           <button
             onClick={() => setLang('en')}
+            aria-pressed={lang === 'en'}
             className={`px-4 py-2 rounded text-sm border ${lang === 'en' ? 'bg-green-600 text-white border-green-600' : 'bg-white hover:bg-gray-50'}`}
           >
             🇬🇧 {t('english')}
@@ -91,7 +106,7 @@ export default function AdminPage() {
           {t('importDescPrefix')} <code className="bg-gray-100 px-1 rounded">id</code> {t('importDescMid')} <code className="bg-gray-100 px-1 rounded">name</code>. {t('importDescEntries')} <code className="bg-gray-100 px-1 rounded">habit_id</code> ({t('orWord')} <code className="bg-gray-100 px-1 rounded">habit_name</code>) + <code className="bg-gray-100 px-1 rounded">date</code>.
         </p>
         <p className="text-xs text-gray-400">
-          {t('formatDetails')} <code>docs/IMPORT_FORMAT.md</code>
+          {t('formatDetails')} <a href={IMPORT_FORMAT_URL} target="_blank" rel="noopener noreferrer" className="underline hover:text-gray-600"><code>docs/IMPORT_FORMAT.md</code></a>
         </p>
         <div className="flex flex-wrap gap-2">
           <label className="border px-3 py-2 rounded bg-white cursor-pointer hover:bg-gray-50 text-sm">

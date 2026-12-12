@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"math"
 	"net/http"
 	"strconv"
@@ -137,7 +138,15 @@ type importInput struct {
 	close  func()
 }
 
+// importTimeout lets a 10 MiB upload finish on a slow link: the server-wide
+// timeouts are too short for it (1.5).
+const importTimeout = 2 * time.Minute
+
 func newImportInput(w http.ResponseWriter, r *http.Request) (*importInput, bool) {
+	rc := http.NewResponseController(w)
+	deadline := time.Now().Add(importTimeout)
+	_ = rc.SetReadDeadline(deadline)
+	_ = rc.SetWriteDeadline(deadline.Add(15 * time.Second))
 	if err := r.ParseMultipartForm(10 << 20); err != nil && err != http.ErrNotMultipart {
 		http.Error(w, "invalid multipart", http.StatusBadRequest)
 		return nil, false
@@ -257,9 +266,14 @@ func (h *Handler) ImportHabits(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if targetID == "" && name != "" {
-			if targetID, err = lookupID(tx, `SELECT id FROM habits WHERE name=? LIMIT 1`, name); err != nil {
+			var ambiguous bool
+			if targetID, ambiguous, err = lookupByName(tx, name); err != nil {
 				http.Error(w, "db error", 500)
 				return
+			}
+			if ambiguous {
+				errs.add("line %d: several habits are named %s, give their id", line, name)
+				continue
 			}
 		}
 
@@ -345,13 +359,15 @@ func (h *Handler) ImportHabits(w http.ResponseWriter, r *http.Request) {
 				newID, f.Name, f.GroupName, f.Type, f.GoalValue, f.GoalPeriod, boolInt(f.IsNegative), f.Unit, archived, createdAt, now)
 		}
 		if err != nil {
-			errs.add("line %d: %v", line, err)
+			log.Printf("import line %d: %v", line, err)
+			errs.add("line %d: database error", line)
 			continue
 		}
 		count++
 	}
 	if err := tx.Commit(); err != nil {
-		http.Error(w, "commit failed: "+err.Error(), 500)
+		log.Printf("import commit: %v", err)
+		http.Error(w, "commit failed", 500)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -411,13 +427,15 @@ func (h *Handler) ImportEntries(w http.ResponseWriter, r *http.Request) {
 			ON CONFLICT(habit_id, date) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at`,
 			uuid.NewString(), habitID, date, val, now, now)
 		if err != nil {
-			errs.add("line %d: %v", line, err)
+			log.Printf("import line %d: %v", line, err)
+			errs.add("line %d: database error", line)
 			continue
 		}
 		count++
 	}
 	if err := tx.Commit(); err != nil {
-		http.Error(w, "commit failed: "+err.Error(), 500)
+		log.Printf("import commit: %v", err)
+		http.Error(w, "commit failed", 500)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -442,9 +460,12 @@ func resolveHabit(tx *sql.Tx, habitID, habitName string) (id, userErr string, db
 	if habitName == "" {
 		return "", "missing habit_id and habit_name", nil
 	}
-	found, err := lookupID(tx, `SELECT id FROM habits WHERE name=? LIMIT 1`, habitName)
+	found, ambiguous, err := lookupByName(tx, habitName)
 	if err != nil {
 		return "", "", err
+	}
+	if ambiguous {
+		return "", "several habits are named " + habitName + ", give habit_id", nil
 	}
 	if found == "" {
 		return "", "habit not found: " + habitName, nil
@@ -460,6 +481,34 @@ func lookupID(tx *sql.Tx, query, arg string) (string, error) {
 		return "", nil
 	}
 	return id, err
+}
+
+// lookupByName returns the only habit with this name; ambiguous is true when several
+// share it, since picking one would update or attach entries to the wrong habit (1.10).
+func lookupByName(tx *sql.Tx, name string) (id string, ambiguous bool, err error) {
+	rows, err := tx.Query(`SELECT id FROM habits WHERE name=? LIMIT 2`, name)
+	if err != nil {
+		return "", false, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var v string
+		if err := rows.Scan(&v); err != nil {
+			return "", false, err
+		}
+		ids = append(ids, v)
+	}
+	if err := rows.Err(); err != nil {
+		return "", false, err
+	}
+	switch len(ids) {
+	case 0:
+		return "", false, nil
+	case 1:
+		return ids[0], false, nil
+	}
+	return "", true, nil
 }
 
 func loadHabit(tx *sql.Tx, id string) (habit.Fields, sql.NullString, string, error) {

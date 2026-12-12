@@ -124,7 +124,8 @@ async function downloadCsv(path: string, filename: string) {
   document.body.appendChild(a)
   a.click()
   a.remove()
-  URL.revokeObjectURL(url)
+  // 1.13: some browsers (Safari, Firefox mobile) start the download after click() returns
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
 async function importCsv(path: string, file: File) {

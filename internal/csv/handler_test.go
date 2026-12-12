@@ -117,7 +117,7 @@ func TestImportEntriesRejectsInvalidValues(t *testing.T) {
 
 func TestImportHabitsRejectsNaNAndInfGoal(t *testing.T) {
 	h, _ := setup(t)
-	body := "name,goal_value\nA,NaN\nB,Inf\nC,2\n"
+	body := "name,goal_value\nA,NaN\nB,Inf\nC,1\n"
 	code, out := post(t, h.ImportHabits, strings.NewReader(body))
 	if code != http.StatusOK {
 		t.Fatalf("status = %d", code)
@@ -183,5 +183,20 @@ func TestImportEntriesFallsBackToNameWhenIDUnknown(t *testing.T) {
 	}
 	if out["imported"] != float64(1) || errCount(t, out) != 0 {
 		t.Errorf("imported=%v errors=%v, want 1 and none", out["imported"], out["errors"])
+	}
+}
+
+// 1.10: a name shared by several habits is an error, not a random pick.
+func TestImportAmbiguousName(t *testing.T) {
+	h, database := setup(t)
+	insertHabit(t, database, "Sport", "numerical", 3, false)
+	insertHabit(t, database, "Sport", "numerical", 5, false)
+	_, out := post(t, h.ImportEntries, strings.NewReader("habit_name,date,value\nSport,2025-01-01,2\n"))
+	if out["imported"] != float64(0) || errCount(t, out) != 1 {
+		t.Errorf("entries: imported=%v errors=%d, want 0 and 1", out["imported"], errCount(t, out))
+	}
+	_, out = post(t, h.ImportHabits, strings.NewReader("name,goal_value\nSport,4\n"))
+	if out["imported"] != float64(0) || errCount(t, out) != 1 {
+		t.Errorf("habits: imported=%v errors=%d, want 0 and 1", out["imported"], errCount(t, out))
 	}
 }

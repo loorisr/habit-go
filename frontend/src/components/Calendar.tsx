@@ -49,12 +49,15 @@ export default function Calendar({ habit, entries, onEdit }: Props) {
           if (date === null) return <div key={idx} />
           const val = map.get(date)
           const isToday = date === todayStr
+          // no entries in the future (dates are YYYY-MM-DD, so string order is date order)
+          const isFuture = date > todayStr
           return (
             <button
               key={date}
+              disabled={isFuture}
               onClick={() => onEdit(date, val)}
               title={val !== undefined ? `${date}: ${val}` : date}
-              className={`h-10 rounded flex flex-col items-center justify-center border ${getHabitIntensity(habit, val)} ${isToday ? 'ring-2 ring-green-400' : ''}`}
+              className={`h-10 rounded flex flex-col items-center justify-center border ${getHabitIntensity(habit, val)} ${isToday ? 'ring-2 ring-green-400' : ''} disabled:opacity-40 disabled:cursor-not-allowed`}
             >
               <span className="text-[11px]">{date.slice(8)}</span>
               {val !== undefined && <span className="text-[10px] font-semibold">{habit.type==='boolean' ? (val>=1?'✓':'-') : val}</span>}

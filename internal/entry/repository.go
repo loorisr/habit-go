@@ -32,6 +32,16 @@ func (r *Repository) Upsert(habitID, date string, value float64) (*Entry, error)
 	return r.Get(habitID, date)
 }
 
+// HabitType returns the habit's type, or "" when it does not exist.
+func (r *Repository) HabitType(habitID string) (string, error) {
+	var t string
+	err := r.db.QueryRow(`SELECT type FROM habits WHERE id=?`, habitID).Scan(&t)
+	if err == sql.ErrNoRows {
+		return "", nil
+	}
+	return t, err
+}
+
 func (r *Repository) Get(habitID, date string) (*Entry, error) {
 	var e Entry
 	err := r.db.QueryRow(`SELECT id, habit_id, date, value, created_at, updated_at FROM entries WHERE habit_id=? AND date=?`, habitID, date).
